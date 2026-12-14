@@ -7680,12 +7680,10 @@ export function useKiteStudioEngine(config: KiteEngineConfig): UseKiteStudioEngi
       const mode = kiteModeRef.current;
       const phase = studioUiPhaseRef.current;
       const paused = isMasterPausedRef.current;
-      const looperState = soloLooperStateRef.current;
       const runwayActive = isRecordingArmedRef.current;
       const slots = soloTrackSlotUiLatestRef.current;
-      const recordingSlot =
-        slots?.find((s) => s.mode === "recording") ?? null;
-      const anySlotRecording = recordingSlot != null;
+      const anySlotRecording = slots?.some((s) => s.mode === "recording") ?? false;
+      const ctx = studioAudioContextRef.current;
 
       // Four-dot visual metro is recording-only (incl. overdub / handsfree handoffs).
       // Count-in runway uses soloRunwayDisplay — keep dots off while armed.
@@ -7694,7 +7692,9 @@ export function useKiteStudioEngine(config: KiteEngineConfig): UseKiteStudioEngi
         phase !== "studio" ||
         paused ||
         runwayActive ||
-        !anySlotRecording
+        !anySlotRecording ||
+        !ctx ||
+        ctx.state !== "running"
       ) {
         clearVisualBeat();
         rafId = requestAnimationFrame(tick);
@@ -7704,37 +7704,16 @@ export function useKiteStudioEngine(config: KiteEngineConfig): UseKiteStudioEngi
       const timing = kiteIntervalTimingRef.current;
       const bpm = Math.max(1, timing?.bpm ?? kiteSetupTempoRef.current);
       const beatsPerBar = Math.max(1, Math.min(16, Math.round(timing?.beatsPerBar || 4)));
-      const ctx = studioAudioContextRef.current;
-      const sampleRate =
-        ctx && ctx.state === "running" && Number.isFinite(ctx.sampleRate) && ctx.sampleRate > 0
-          ? ctx.sampleRate
-          : 48000;
-      const framesPerBeat = Math.max(1, (60 / bpm) * sampleRate);
-
-      let absoluteBeat: number | null = null;
-
-      // Align visual with compensated record phase (RTL latency / worklet pre-roll).
-      const latencyFrames = Math.max(
-        0,
-        Math.round((soloLooperLatencyMsRef.current / 1000) * sampleRate)
+      const beatSec = 60 / bpm;
+      // One paint frame of lead so rAF/CSS do not land the lamp after the click.
+      const displayLeadSec = 0.016;
+      const anchor = soloMetronomeAnchorContextSecRef.current ?? ctx.currentTime;
+      soloMetronomeAnchorContextSecRef.current = anchor;
+      const absoluteBeat = Math.floor(
+        Math.max(0, ctx.currentTime - anchor + displayLeadSec) / beatSec
       );
-      const preRollFrames = Math.floor(sampleRate * 0.035);
-      const trimFrames = Math.max(latencyFrames, preRollFrames);
-      const phaseCursor = Math.max(0, recordingSlot.recordCursor - trimFrames);
-      if (Number.isFinite(phaseCursor)) {
-        absoluteBeat = Math.floor(phaseCursor / framesPerBeat);
-      } else if (looperState === "recording" && ctx && ctx.state === "running") {
-        // Fallback: wall clock lagged by measured RTL so UI matches heard audio.
-        const latencySec = Math.max(0, soloLooperLatencyMsRef.current / 1000);
-        const beatSec = 60 / bpm;
-        const anchor = soloMetronomeAnchorContextSecRef.current ?? ctx.currentTime;
-        soloMetronomeAnchorContextSecRef.current = anchor;
-        absoluteBeat = Math.floor(Math.max(0, ctx.currentTime - anchor - latencySec) / beatSec);
-      }
 
-      if (absoluteBeat === null) {
-        clearVisualBeat();
-      } else if (soloMetronomeLastBeatRef.current !== absoluteBeat) {
+      if (soloMetronomeLastBeatRef.current !== absoluteBeat) {
         soloMetronomeLastBeatRef.current = absoluteBeat;
         setVisualActiveBeatInBar((absoluteBeat % beatsPerBar) as 0 | 1 | 2 | 3);
       }
